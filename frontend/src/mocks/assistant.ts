@@ -213,3 +213,128 @@ export function yanitUret(soru: string, dersKodu?: string | null) {
   } satisfies Pick<SohbetMesaji, 'cevap' | 'niyet' | 'kaynaklar' | 'onerilen_birim'>;
 }
 
+const SELAM_KALIBI =
+  /(?:^|[^\p{L}\p{N}])(merhaba|selam|selamlar|günaydın|iyi günler|iyi akşamlar|nasılsın|naber|kimsin|sen kimsin|korti|ne işe yararsın|ne yapabilirsin|teşekkür|teşekkürler|sağ ol)(?=$|[^\p{L}\p{N}])/iu;
+
+const ONERILEN_BIRIM = 'Öğrenci İşleri Daire Başkanlığı · ogrenciisleri@beykent.edu.tr';
+
+/** KVKK (FOG-07): LLM'e gönderilen istemden ad, öğrenci numarası ve e-postayı maskeler. */
+function kisiselVeriyiMaskele(
+  metin: string,
+  kullanici?: { ad_soyad?: string; ogrenci_no?: string | null; e_posta?: string },
+): string {
+  let sonuc = metin;
+  if (kullanici?.e_posta) {
+    sonuc = sonuc.replaceAll(kullanici.e_posta, '[E_POSTA]');
+  }
+  if (kullanici?.ogrenci_no) {
+    sonuc = sonuc.replaceAll(kullanici.ogrenci_no, '[OGRENCI_NO]');
+  }
+  if (kullanici?.ad_soyad) {
+    sonuc = sonuc.replaceAll(kullanici.ad_soyad, '[AD_SOYAD]');
+    for (const parca of kullanici.ad_soyad.split(/\s+/)) {
+      if (parca.length >= 3) {
+        sonuc = sonuc.replace(new RegExp(parca.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[AD_SOYAD]');
+      }
+    }
+  }
+  // Genel e-posta ve 9-11 haneli öğrenci no kalıpları (resmi birim adresi hariç)
+  sonuc = sonuc.replace(/\b\d{9,11}\b/g, '[OGRENCI_NO]');
+  sonuc = sonuc.replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, (eslesme) =>
+    eslesme.toLowerCase() === 'ogrenciisleri@beykent.edu.tr' ? eslesme : '[E_POSTA]',
+  );
+  return sonuc;
+}
+
+function geminiIstemiOlustur(soru: string, taslak: ReturnType<typeof yanitUret>): string {
+  const kaynakSatirlari = taslak.kaynaklar.map((k) => {
+    if (k.tip === 'belge') {
+      const madde = k.madde ? ` (${k.madde})` : '';
+      return `- [Belge: ${k.belge_basligi}${madde}] ${k.alinti}`;
+    }
+    if (k.tip === 'kisisel_veri') {
+      return `- [Kişisel Veri (${k.kaynak_sistem}): ${k.baslik}] ${k.ozet}`;
+    }
+    return `- [Hesaplama Aracı (${k.arac})] Formül: ${k.formul}`;
+  });
+  return (
+    `[ÖĞRENCİ SORUSU]\n${soru}\n\n` +
+    `[KAYNAK VERİLER VE DOĞRULANMIŞ SONUÇ]\n${taslak.cevap}\n${kaynakSatirlari.join('\n')}\n\n` +
+    'Yukarıdaki doğrulanmış bilgileri ve sayısal değerleri değiştirmeden öğrenciye yanıtla:'
+  );
+}
+
+/**
+ * Deterministik araç/RAG taslağını Vercel `/api/gemini` uç noktası üzerinden doğal dile dönüştürür.
+ * Uç nokta erişilemezse (yerel `vite dev` veya test kipi) doğrudan deterministik taslağa geri düşer.
+ */
+export async function geminiYanitUret(
+  soru: string,
+  dersKodu?: string | null,
+  kullanici?: { ad_soyad?: string; ogrenci_no?: string | null; e_posta?: string },
+): Promise<ReturnType<typeof yanitUret>> {
+  const taslak = yanitUret(soru, dersKodu);
+  if (import.meta.env.MODE === 'test' || typeof fetch === 'undefined') {
+    return taslak;
+  }
+
+  const q = kucuk(soru);
+  const selamlamaMi = taslak.niyet === 'bulunamadi' && SELAM_KALIBI.test(q);
+  const dersListesi = dersKayitlari.map((d) => `${d.ders.kod} (${d.ders.ad})`).join(', ') || 'Yok';
+
+  const hamIstem = selamlamaMi
+    ? `[ÖĞRENCİ MESAJI]\n${soru}\n\n` +
+      `[ÖĞRENCİNİN AKTİF DÖNEM DERSLERİ]\n${dersListesi}\n\n` +
+      "Öğrenci seni selamlıyor veya seninle sohbet ediyor. Kendini İstanbul Beykent Üniversitesi'nin " +
+      'yapay zekâ asistanı Korti (Korteks) olarak samimi bir dille tanıt; yönetmelik, akademik takvim, ' +
+      'ders notları (OBS), devamsızlık, ödev (Pusula) ve sınav takvimi (PSG) konularında yardımcı ' +
+      'olabileceğini kısaca belirt:'
+    : taslak.niyet === 'bulunamadi'
+      ? `[ÖĞRENCİ SORUSU]\n${soru}\n\n` +
+        '[DURUM]\nBu sorunun yanıtı erişilen resmi yönetmelik belgelerinde ve öğrencinin OBS/Pusula/PSG ' +
+        'kayıtlarında yer almıyor.\n\n' +
+        'Hiçbir kural, tarih veya sayı uydurmadan; bu bilginin mevcut belgelerde ve öğrenci verilerinde ' +
+        `bulunmadığını nazikçe açıkla ve öğrenciyi '${ONERILEN_BIRIM}' birimine yönlendir:`
+      : geminiIstemiOlustur(soru, taslak);
+
+  const maskeliIstem = kisiselVeriyiMaskele(hamIstem, kullanici);
+
+  try {
+    const res = await fetch('/api/gemini', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ istem: maskeliIstem }),
+    });
+    if (res.ok) {
+      const veri = (await res.json()) as { cevap?: string };
+      const llmCevabi = veri.cevap?.trim();
+      if (llmCevabi) {
+        if (selamlamaMi) {
+          return {
+            cevap: llmCevabi,
+            niyet: 'kisisel',
+            kaynaklar: [],
+            onerilen_birim: null,
+          };
+        }
+        return { ...taslak, cevap: llmCevabi };
+      }
+    }
+  } catch {
+    /* Gemini uç noktası yoksa deterministik yanıta geri düş */
+  }
+
+  if (selamlamaMi) {
+    return {
+      cevap:
+        'Merhaba! Ben Korti, Korteks yapay zekâ asistanın. Yönetmelik, akademik takvim, notların, ' +
+        'devamsızlık durumun ve yaklaşan sınavların hakkında bana soru sorabilirsin.',
+      niyet: 'kisisel',
+      kaynaklar: [],
+      onerilen_birim: null,
+    };
+  }
+  return taslak;
+}
+
+

@@ -17,4 +17,9 @@ export default tseslint.config(
     },
   },
   { files: ['src/app/routes.tsx', 'src/test/**'], rules: { 'react-refresh/only-export-components': 'off' } },
+  {
+    files: ['api/**/*.ts'],
+    languageOptions: { globals: { ...globals.node } },
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
 );

@@ -10,6 +10,8 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       VitePWA({
+        // Sahte veri servisi (MSW) açıkken aynı "/" kapsamında iki Service Worker çakışmasın
+        disable: env.VITE_USE_MOCKS === 'true',
         registerType: 'autoUpdate',
         includeAssets: ['favicon.ico', 'favicon.svg', 'favicon-16x16.png', 'favicon-32x32.png', 'favicon-48x48.png', 'icons/apple-touch-icon.png'],
         manifest: {

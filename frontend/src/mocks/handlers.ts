@@ -21,7 +21,7 @@ import type {
 } from '@/api/types';
 import { API_PREFIX } from '@/api/client';
 import { SenaryoHatasi, finalGerekliHesapla, neOlurHesapla } from './tools';
-import { yanitUret } from './assistant';
+import { geminiYanitUret } from './assistant';
 import {
   AKTIF_HAFTA,
   akademikTakvim,
@@ -404,13 +404,20 @@ export const handlers = [
     return HttpResponse.json(mesajlar.filter((m) => m.sohbet_id === Number(params.id)));
   }),
   http.post(url('/asistan/mesajlar'), async ({ request }) => {
-    if (!oturum(request)) return yetkisiz();
+    const k = oturum(request);
+    if (!k) return yetkisiz();
     const baslangic = performance.now();
     const istek = (await request.json()) as SoruIstegi;
     const soru = istek.soru?.trim();
     if (!soru) return HttpResponse.json({ detail: 'Soru boş olamaz.' }, { status: 422 });
     if (soru.length > 1000) return HttpResponse.json({ detail: 'Soru en fazla 1000 karakter olabilir.' }, { status: 422 });
-    await delay(import.meta.env.MODE === 'test' ? 0 : 900 + Math.random() * 900);
+
+    const y = await geminiYanitUret(soru, istek.ders_kodu, k);
+    if (import.meta.env.MODE !== 'test') {
+      const gecen = performance.now() - baslangic;
+      const hedef = 650 + Math.random() * 450;
+      if (gecen < hedef) await delay(hedef - gecen);
+    }
 
     let sohbetId = istek.sohbet_id ?? null;
     if (!sohbetId || !sohbetler.some((s) => s.id === sohbetId)) {
@@ -420,7 +427,6 @@ export const handlers = [
     const s = sohbetler.find((x) => x.id === sohbetId)!;
     s.son_mesaj = new Date().toISOString();
 
-    const y = yanitUret(soru, istek.ders_kodu);
     const mesaj: SohbetMesaji = {
       id: Date.now() + 1,
       sohbet_id: sohbetId,
