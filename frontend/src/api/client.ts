@@ -86,6 +86,9 @@ export function apiYukle<T>(
     xhr.onerror = () => reject(new ApiError(0, 'Bağlantı koptu; yükleme tamamlanamadı.'));
     xhr.onabort = () => reject(new DOMException('Yükleme iptal edildi.', 'AbortError'));
     signal?.addEventListener('abort', () => xhr.abort(), { once: true });
+    if (import.meta.env.VITE_USE_MOCKS === 'true') {
+      navigator.serviceWorker?.controller?.postMessage('MOCK_ACTIVATE');
+    }
     xhr.send(form);
   });
 }
@@ -98,8 +101,8 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   const { body, query, headers, ...rest } = options;
   const token = useAuthStore.getState().token;
   const isForm = body instanceof FormData;
-
-  const res = await fetch(buildUrl(path, query), {
+  const url = buildUrl(path, query);
+  const init: RequestInit = {
     ...rest,
     headers: {
       Accept: 'application/json',
@@ -108,7 +111,27 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
       ...headers,
     },
     body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
-  });
+  };
+
+  let res = await fetch(url, init);
+
+  // Sahte veri kipinde tarayıcı boşta kalan MSW worker'ını uyuttuysa yeniden etkinleştirip tek sefer dene
+  if (
+    import.meta.env.VITE_USE_MOCKS === 'true' &&
+    res.status === 404 &&
+    !(res.headers.get('content-type') ?? '').includes('application/json') &&
+    typeof navigator !== 'undefined' &&
+    'serviceWorker' in navigator
+  ) {
+    if (navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage('MOCK_ACTIVATE');
+    } else {
+      const { worker } = await import('@/mocks/browser');
+      await worker.start({ onUnhandledRequest: 'bypass', quiet: true });
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    res = await fetch(url, init);
+  }
 
   if (res.status === 401 && token) {
     useAuthStore.getState().logout();

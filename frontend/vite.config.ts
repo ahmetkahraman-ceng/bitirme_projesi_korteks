@@ -1,14 +1,41 @@
 /// <reference types="vitest/config" />
 import { fileURLToPath, URL } from 'node:url';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+
+/** Önceki bir dağıtımdan tarayıcıda kalmış Workbox sw.js önbelleğini temizleyip kaldırır. */
+function eskiPwaSwTemizle(): Plugin {
+  return {
+    name: 'eski-pwa-sw-temizle',
+    apply: 'build',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'sw.js',
+        source: [
+          "self.addEventListener('install', () => { self.skipWaiting(); });",
+          "self.addEventListener('activate', (event) => {",
+          '  event.waitUntil((async () => {',
+          '    const keys = await caches.keys();',
+          '    await Promise.all(keys.map((k) => caches.delete(k)));',
+          '    await self.registration.unregister();',
+          "    const clients = await self.clients.matchAll({ type: 'window' });",
+          '    for (const c of clients) { c.navigate(c.url); }',
+          '  })());',
+          '});',
+        ].join('\n'),
+      });
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
     plugins: [
       react(),
+      ...(env.VITE_USE_MOCKS === 'true' ? [eskiPwaSwTemizle()] : []),
       VitePWA({
         // Sahte veri servisi (MSW) açıkken aynı "/" kapsamında iki Service Worker çakışmasın
         disable: env.VITE_USE_MOCKS === 'true',

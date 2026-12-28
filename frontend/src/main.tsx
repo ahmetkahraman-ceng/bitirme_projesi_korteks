@@ -18,6 +18,12 @@ import { sahteServisiCanliTut } from '@/lib/sahteServisCanliTut';
 async function sahteServisiBaslat() {
   // Backend hazır olana kadar MSW tarayıcıda API'yi taklit eder (rapor B2).
   if (import.meta.env.VITE_USE_MOCKS !== 'true') return;
+  if (typeof window !== 'undefined' && 'caches' in window) {
+    const anahtarlar = await caches.keys();
+    await Promise.all(
+      anahtarlar.filter((k) => k.startsWith('workbox-')).map((k) => caches.delete(k)),
+    );
+  }
   const { worker } = await import('@/mocks/browser');
   await worker.start({ onUnhandledRequest: 'bypass', quiet: true });
   sahteServisiCanliTut();
